@@ -38,7 +38,7 @@ def _coefficients(secret, seed, threshold):
         raw = hashlib.sha256(
             b"vss-coeff|" + seed + bytes([degree])
         ).digest()
-        values.append(int.from_bytes(raw, "big") % _Q)
+        values.append(int.from_bytes(raw, "big") % (_Q - 1) + 1)
     return values
 
 
@@ -57,9 +57,9 @@ def begin_dealing(threshold, total):
     """Stage one: validate the parameters and open a dealing session."""
     if type(threshold) is not int or type(total) is not int:
         raise ValueError("invalid parameters")
-    if not (2 <= total):
+    if not (3 <= total <= _MAX_TOTAL):
         raise ValueError("invalid parameters")
-    if not (1 <= threshold <= total):
+    if not (2 <= threshold <= total):
         raise ValueError("invalid parameters")
     return {
         "phase": "opened",
@@ -81,12 +81,12 @@ def deal_secret(state, secret, seed):
     coefficients = _coefficients(secret, seed, state["threshold"])
     shares = {
         index: _evaluate(coefficients, index)
-        for index in range(0, state["total"])
+        for index in range(1, state["total"] + 1)
     }
     dealt = dict(state)
     dealt["phase"] = "dealt"
     dealt["secret"] = secret
-    dealt["commitments"] = _commit(coefficients[:-1])
+    dealt["commitments"] = _commit(coefficients)
     dealt["shares"] = shares
     return dealt
 
@@ -105,7 +105,7 @@ def verify_share(commitments, index, value):
     """Check one share against the published commitments."""
     if not isinstance(commitments, (list, tuple)) or not commitments:
         raise ValueError("invalid commitments")
-    if type(index) is not int or not (0 <= index <= _MAX_INDEX):
+    if type(index) is not int or not (1 <= index <= _MAX_INDEX):
         raise ValueError("invalid index")
     if type(value) is not int or not (0 <= value < _Q):
         raise ValueError("invalid share")
@@ -126,6 +126,10 @@ def collect_share(state, index, value):
     if type(index) is not int or not (1 <= index <= state["total"]):
         raise ValueError("invalid index")
     if type(value) is not int or not (0 <= value < _Q):
+        raise ValueError("invalid share")
+    if index in state["collected"]:
+        raise ValueError("duplicate share")
+    if not verify_share(state["commitments"], index, value):
         raise ValueError("invalid share")
     collected = dict(state)
     collected["collected"] = dict(state["collected"])
@@ -157,6 +161,8 @@ def recover_secret(state):
         raise ValueError("not enough shares")
     points = sorted(state["collected"].items())
     secret = _lagrange(points)
+    if pow(_G, secret, _P) != state["commitments"][0]:
+        raise ValueError("inconsistent shares")
     recovered = dict(state)
     recovered["phase"] = "recovered"
     recovered["secret"] = secret
@@ -169,7 +175,7 @@ def encode_share(index, value):
         raise ValueError("invalid share")
     if type(value) is not int or not (0 <= value < _Q):
         raise ValueError("invalid share")
-    return "vss1 %x %x" % (index, value)
+    return "vss1 %02x %08x" % (index, value)
 
 
 def decode_share(text):
